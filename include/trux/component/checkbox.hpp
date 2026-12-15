@@ -5,6 +5,7 @@
 #pragma once
 
 #include "trux/component/border.hpp"
+#include "trux/component/component.hpp"
 #include "trux/component/component_flags.hpp"
 #include "trux/component/item_view.hpp"
 #include "trux/component/look.hpp"
@@ -115,6 +116,13 @@ struct Checkbox {
     /// Style applied to the item under the cursor.
     style::Style selection_style{style::Style::Italic};
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     style::Color border_color{255, 255, 255, 255};
     /// Border color used when unfocused (see component::BorderColor).
     std::optional<style::Color> border_color_fixed;
@@ -124,7 +132,12 @@ struct Checkbox {
     /// Foreground for items and glyphs; unset keeps the default.
     std::optional<style::Color> text_color;
     /// Foreground for the item under the cursor; falls back to `text_color`.
-    std::optional<style::Color> selection_color;
+    OptColor selection_color;
+    /// Drawn in front of the selected row (the one at `cursor`), shifting
+    /// the whole row (glyph and text) right by the prefix's display width;
+    /// other rows are untouched. Unset (the default) draws no prefix. Takes the
+    /// selected row's style and colour.
+    std::optional<std::string> prefix;
 
     /// Per-item foreground overrides; see set_color()/color_for().
     ItemColors item_colors;
@@ -192,14 +205,17 @@ struct Checkbox {
             auto fg = (at_cursor && selection_color)
                           ? selection_color
                           : (color_for(i) ? color_for(i) : text_color);
+            auto row_pos =
+                at_cursor ? draw_prefix(prefix, pos, selection_style, fg, cmd)
+                          : pos;
             renderer::DrawText glyph{
-                .position = pos,
+                .position = row_pos,
                 .text = on ? glyph_on : glyph_off,
             };
             if(fg) glyph.fg = *fg;
             cmd.push(glyph);
             view.draw(i,
-                      {pos.x + 4, pos.y},
+                      {row_pos.x + 4, row_pos.y},
                       at_cursor ? selection_style : style::Style::None,
                       cmd,
                       fg);

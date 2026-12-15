@@ -22,6 +22,7 @@
 #include <concepts>
 #include <functional>
 #include <optional>
+#include <string>
 #include <string_view>
 #include <typeinfo>
 #include <vector>
@@ -42,6 +43,25 @@ struct RenderBatch {
 
 using DrawCommands = std::vector<DrawCommand>;
 using RenderBatches = std::vector<RenderBatch>;
+
+namespace detail {
+/// Recovers a `T*` from what the renderer recorded for a focus target:
+/// the ComponentBase when there is one (Region / Split / ComponentBase
+/// pushes), otherwise the raw address and type of a direct push(T&).
+template <typename T>
+[[nodiscard]]
+T* resolve_as(focus::FocusID id,
+              const std::type_info* type,
+              component::ComponentBase* base) noexcept {
+    if(!id) return nullptr;
+    if(base) return component::component_as<T>(base);
+    if constexpr(!std::derived_from<T, component::ComponentBase>) {
+        if(type && *type == typeid(T))
+            return static_cast<T*>(const_cast<void*>(id));
+    }
+    return nullptr;
+}
+}  // namespace detail
 
 /// Drives one frame of rendering: collects DrawCommands from a
 /// component tree into a back buffer, diffs it against the last
@@ -145,7 +165,8 @@ public:
     ///                   modal layer: it is excluded from normal
     ///                   Tab-based focus traversal but takes priority
     ///                   during dispatch() (see dispatch()).
-    void push(component::ComponentBase& component, layout::Region area,
+    void push(component::ComponentBase& component,
+              layout::Region area,
               bool modal = false);
 
     /// Builds both children of `split` into `area` and recursively
@@ -208,6 +229,8 @@ public:
             focusable,
             typeid(T),
             [&] {
+                component::detail::set_active(component,
+                                              m_focus.is_focused(id));
                 if constexpr(requires { component.title.active; })
                     component.title.active = m_focus.is_focused(id);
                 if constexpr(component::HasBorderColor<T>) {
@@ -246,7 +269,25 @@ public:
                              })
                     return component.captures_tab();
                 else return false;
-            });
+            },
+            [&component]() -> bool {
+                if constexpr(requires {
+                                 {
+                                     component.captures_enter()
+                                 } -> std::same_as<bool>;
+                             })
+                    return component.captures_enter();
+                else return false;
+            },
+            [&component](bool active) {
+                component::detail::set_active(component, active);
+            },
+            [&component]() -> component::ComponentBase* {
+                if constexpr(std::derived_from<T, component::ComponentBase>)
+                    return &component;
+                else return nullptr;
+            }(),
+            &component::inspector_v<T>);
     }
 
     /// Sets the border colors used to distinguish a focused
@@ -297,7 +338,7 @@ public:
     /// The focus manager tracking which pushed component currently
     /// has input focus.
     [[nodiscard]]
-    const focus::FocusManager& focus() noexcept {
+    const focus::FocusManager& focus() const noexcept {
         return m_focus;
     }
 
@@ -317,35 +358,52 @@ public:
         return m_focus.is_focused(static_cast<focus::FocusID>(&component));
     }
 
-    /// Returns the focused component as a `T*`.
+    /// The focused component as its type-erased base, or nullptr.
     ///
-    /// Only components pushed directly (e.g. `push(menu, area)`) can be
-    /// recovered this way. Components reached through a type-erased
-    /// component::ComponentBase or a layout::Split are not matched and
-    /// yield nullptr. The pointer is valid until the next begin_draw().
+    /// This is what you get for anything reached through a
+    /// layout::Region (assigned with `region = Menu{...}`), a
+    /// layout::Split, a component::Split leaf, or a push() of a
+    /// ComponentBase. A component pushed directly as its own type
+    /// (`push(menu, area)`) has no ComponentBase, so this is nullptr
+    /// for it, which is why you must null-check the result. To read
+    /// index/value/items without knowing the type, use
+    /// active_panel().index() etc., which work either way; or
+    /// focused_as<T>(). Valid until the next begin_draw().
+    ///
+    /// @return The focused component, or nullptr if nothing is focused
+    ///         or the focus target has no ComponentBase.
+    [[nodiscard]]
+    component::ComponentBase* focused_component() const noexcept {
+        const Handler* h = focused_handler();
+        return h ? h->base : nullptr;
+    }
+
+    /// Returns the focused component as a `T*`, however it was pushed.
+    ///
+    /// Works for a component pushed directly (`push(menu, area)`), one
+    /// assigned to a Region or component::Split leaf (`region =
+    /// Menu{...}`), and one pushed as a ComponentBase. `T` is the
+    /// concrete type you built, not ComponentBase/ComponentWrapper. A
+    /// `T` derived from ComponentBase gets a checked downcast. The
+    /// pointer is valid until the next begin_draw().
+    ///
+    /// Note this is the component the *renderer* focused. A
+    /// component::Split is one focus target; ask it for its focused pane
+    /// with Split::active_as<T>().
     ///
     /// @code{.cpp}
     /// if(auto* menu = renderer.focused_as<Menu>())
     ///     selected = menu->selection;
     /// @endcode
     ///
-    /// @tparam T  Exact concrete type the component was pushed as.
-    ///            Must not derive from component::ComponentBase.
+    /// @tparam T  Concrete component type.
     /// @return Pointer to the focused component if it is a `T`;
-    ///         nullptr if nothing is focused or the focused component
-    ///         is of a different type.
+    ///         nullptr if nothing is focused or it is a different type.
     template <typename T>
-        requires(!std::derived_from<T, component::ComponentBase>)
     [[nodiscard]]
     T* focused_as() const noexcept {
-        const focus::FocusID id = m_focus.focused();
-        if(!id) return nullptr;
-        for(const Handler& h : m_handlers) {
-            if(h.id != id) continue;
-            if(!h.type || *h.type != typeid(T)) return nullptr;
-            return static_cast<T*>(const_cast<void*>(id));
-        }
-        return nullptr;
+        const Handler* h = focused_handler();
+        return h ? detail::resolve_as<T>(h->id, h->type, h->base) : nullptr;
     }
 
     /// The Region the focused component was pushed into during the
@@ -355,11 +413,9 @@ public:
     ///         nothing is focused.
     [[nodiscard]]
     std::optional<layout::Region> focused_region() const {
-        const focus::FocusID id = m_focus.focused();
-        if(!id) return std::nullopt;
-        for(const Handler& h : m_handlers)
-            if(h.id == id) return h.region;
-        return std::nullopt;
+        const Handler* h = focused_handler();
+        if(!h) return std::nullopt;
+        return h->region;
     }
 
     /// Snapshot of the panel that currently has input focus.
@@ -374,6 +430,44 @@ public:
         const std::type_info* type{nullptr};
         /// Region the component occupied in the most recent frame.
         layout::Region region{};
+        /// The component as its type-erased base, or nullptr when it
+        /// was pushed directly as its own type (see
+        /// Renderer::focused_component()).
+        component::ComponentBase* base{nullptr};
+        /// Inspection table for a direct push(T&) (which has no `base`).
+        const component::Inspector* inspect{nullptr};
+
+        /// @name Inspection
+        /// What the focused panel reports about itself, however it was
+        /// pushed (see ComponentBase for what each means). All are
+        /// nullopt for an empty panel or when the component has no such
+        /// notion, so they are safe to call without checking `if(panel)`.
+        /// @{
+        [[nodiscard]] std::optional<size_t> item_count() const {
+            if(base) return base->item_count();
+            return inspect && id ? inspect->item_count(id) : std::nullopt;
+        }
+        [[nodiscard]] std::optional<size_t> index() const {
+            if(base) return base->index();
+            return inspect && id ? inspect->index(id) : std::nullopt;
+        }
+        [[nodiscard]] std::optional<std::string> item_text(size_t i) const {
+            if(base) return base->item_text(i);
+            return inspect && id ? inspect->item_text(id, i) : std::nullopt;
+        }
+        [[nodiscard]] std::optional<std::string> value() const {
+            if(base) return base->value();
+            return inspect && id ? inspect->value(id) : std::nullopt;
+        }
+        [[nodiscard]] std::optional<bool> checked(size_t i) const {
+            if(base) return base->checked(i);
+            return inspect && id ? inspect->checked(id, i) : std::nullopt;
+        }
+        [[nodiscard]] std::optional<size_t> scroll_offset() const {
+            if(base) return base->scroll_offset();
+            return inspect && id ? inspect->scroll_offset(id) : std::nullopt;
+        }
+        /// @}
 
         /// @return true if a panel is focused, false for the empty panel.
         [[nodiscard]]
@@ -381,26 +475,30 @@ public:
             return id != nullptr;
         }
 
-        /// Whether the focused panel was pushed directly as a `T`.
+        /// The type-erased component, or nullptr (see `base`).
+        [[nodiscard]]
+        component::ComponentBase* component() const noexcept {
+            return base;
+        }
+
+        /// Whether the focused panel is a `T`, however it was pushed.
         ///
-        /// @tparam T  Concrete component type (not a ComponentBase).
+        /// @tparam T  Concrete component type.
         template <typename T>
-            requires(!std::derived_from<T, component::ComponentBase>)
         [[nodiscard]]
         bool is() const noexcept {
-            return id && type && *type == typeid(T);
+            return as<T>() != nullptr;
         }
 
         /// The panel as a `T*`.
         ///
-        /// @tparam T  Concrete component type (not a ComponentBase).
+        /// @tparam T  Concrete component type.
         /// @return Pointer to the component, or nullptr if the panel is
         ///         empty or is not a `T`.
         template <typename T>
-            requires(!std::derived_from<T, component::ComponentBase>)
         [[nodiscard]]
         T* as() const noexcept {
-            return is<T>() ? static_cast<T*>(const_cast<void*>(id)) : nullptr;
+            return detail::resolve_as<T>(id, type, base);
         }
     };
 
@@ -423,13 +521,9 @@ public:
     [[nodiscard]]
     const Panel& active_panel() const {
         m_active_panel = {};
-        const focus::FocusID id = m_focus.focused();
-        if(!id) return m_active_panel;
-        for(const Handler& h : m_handlers) {
-            if(h.id != id) continue;
-            m_active_panel = Panel{h.id, h.type, h.region};
-            break;
-        }
+        if(const Handler* h = focused_handler())
+            m_active_panel =
+                Panel{h->id, h->type, h->region, h->base, h->inspect};
         return m_active_panel;
     }
 
@@ -476,9 +570,35 @@ private:
         std::function<bool(const input::Event&)> fn;
         /// True if the component wants Tab offered to fn first.
         std::function<bool()> captures_tab;
-        /// Dynamic type, for diagnostics only.
+        /// True if Enter is the component's own content
+        std::function<bool()> captures_enter;
+        /// Dynamic type of what was pushed.
         const std::type_info* type{nullptr};
+        /// The component as its type-erased base; null for a direct
+        /// push(T&) of a type that isn't a ComponentBase.
+        component::ComponentBase* base{nullptr};
+        /// Inspection table for a direct push(T&); null when `base` is set.
+        const component::Inspector* inspect{nullptr};
+        /// Tells the component whether it is the focused panel (see
+        /// sync_active()). Empty if there is nothing to tell.
+        std::function<void(bool)> set_active;
     };
+
+    /// The Handler registered for the focused component, or nullptr if
+    /// nothing is focused or the focus target registered none.
+    [[nodiscard]]
+    const Handler* focused_handler() const noexcept {
+        const focus::FocusID id = m_focus.focused();
+        if(!id) return nullptr;
+        for(const Handler& h : m_handlers)
+            if(h.id == id) return &h;
+        return nullptr;
+    }
+
+    /// Pushes the focus manager's current state into every registered
+    /// component's is_active(). Called after anything that can move
+    /// focus (end_draw(), dispatch()).
+    void sync_active();
 
     CellBuffer m_front;
     CellBuffer m_back;
@@ -498,7 +618,10 @@ private:
 
     layout::Size m_size;
     std::chrono::milliseconds m_tick{0};
-    layout::Region m_root{{0, 0}, {0, 0}};
+    layout::Region m_root{
+        {0, 0},
+        {0, 0}
+    };
 
     focus::FocusManager m_focus;
     std::vector<Handler> m_handlers;
@@ -514,15 +637,18 @@ private:
     /// Runs a component's build; if it throws, discards what it
     /// recorded, logs it, and draws an error box in `area` instead.
     template <typename Fn>
-    void guarded_build(const std::type_info& type, layout::Region area,
-                       Fn&& fn) {
+    void
+    guarded_build(const std::type_info& type, layout::Region area, Fn&& fn) {
         const auto cp = m_commands.checkpoint();
         try {
             fn();
-        } catch(...) { build_failed(type, area, cp); }
+        } catch(...) {
+            build_failed(type, area, cp);
+        }
     }
     /// Must be called from inside a catch block.
-    void build_failed(const std::type_info& type, layout::Region area,
+    void build_failed(const std::type_info& type,
+                      layout::Region area,
                       DrawCommandBuffer::Checkpoint cp);
     /// Invokes a handler, turning an exception into a logged "not consumed".
     bool call_handler(const Handler& handler, const input::Event& e);
@@ -545,11 +671,19 @@ private:
     /// traversal when `focusable`, and registers an input Handler when
     /// `handleable` and reachable (modal, or focusable).
     template <typename BuildFn, typename HandleFn>
-    void push_generic(focus::FocusID id, layout::Region area, bool modal,
-                      bool handleable, bool focusable,
-                      const std::type_info& type, BuildFn&& build_fn,
+    void push_generic(focus::FocusID id,
+                      layout::Region area,
+                      bool modal,
+                      bool handleable,
+                      bool focusable,
+                      const std::type_info& type,
+                      BuildFn&& build_fn,
                       HandleFn&& handle_fn,
-                      std::function<bool()> captures_tab = {}) {
+                      std::function<bool()> captures_tab = {},
+                      std::function<bool()> captures_enter = {},
+                      std::function<void(bool)> set_active = {},
+                      component::ComponentBase* base = nullptr,
+                      const component::Inspector* inspect = nullptr) {
         if(!modal && focusable) m_focus.register_focusable(id, area.rect());
 
         m_commands.push(SetClip{area, modal});
@@ -562,7 +696,11 @@ private:
                                          modal,
                                          std::forward<HandleFn>(handle_fn),
                                          std::move(captures_tab),
-                                         &type});
+                                         std::move(captures_enter),
+                                         &type,
+                                         base,
+                                         inspect,
+                                         std::move(set_active)});
     }
 };
 

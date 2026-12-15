@@ -56,12 +56,57 @@ struct Split {
         m_root = Node{};
         m_root.leaf = std::make_unique<ComponentWrapper<T>>(std::move(initial));
         m_root.active_here = true;
+        refresh_active();
     }
 
     /// Whether the Split holds no components at all.
     [[nodiscard]]
     bool empty() const noexcept {
         return !m_root.leaf && !m_root.first;
+    }
+
+    /// Whether this Split as a whole is the focused panel. Its active
+    /// leaf is active only while this is true (see active_component()).
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
+
+    /// Called by Renderer when the Split gains or loses focus. Updates
+    /// `flags.active` and every leaf's is_active(): a leaf is active
+    /// only while the Split is focused and the leaf is its active one.
+    void set_active(bool active) {
+        flags.active = active;
+        refresh_active();
+    }
+
+    /// The active leaf's component, or nullptr if the Split is empty.
+    /// This is the pane that would receive handle()'d events, whether
+    /// or not the Split itself currently has focus. Valid until the
+    /// tree is next modified (split_*/close_active()/reset()).
+    [[nodiscard]]
+    ComponentBase* active_component() noexcept {
+        if(empty()) return nullptr;
+        auto* n = find_active(m_root);
+        return n ? n->leaf.get() : nullptr;
+    }
+    /// @copydoc active_component()
+    [[nodiscard]]
+    const ComponentBase* active_component() const noexcept {
+        return const_cast<Split*>(this)->active_component();
+    }
+
+    /// The active leaf as its concrete `T` (the type it was split in
+    /// or reset with), or nullptr if the active leaf isn't a `T`.
+    ///
+    /// @code{.cpp}
+    /// if(auto* editor = panes.active_as<TextArea>())
+    ///     editor->clear();
+    /// @endcode
+    template <typename T>
+    [[nodiscard]]
+    T* active_as() noexcept {
+        return component_as<T>(active_component());
     }
 
     /// Recursively lays out and builds every leaf in the tree within
@@ -141,6 +186,7 @@ struct Split {
         clear_active(m_root);
         if(auto* leaf = leftmost_focusable_leaf(*parent))
             leaf->active_here = true;
+        refresh_active();
     }
 
 private:
@@ -200,6 +246,7 @@ private:
         target->ratio = 0.5f;
         target->first = std::move(first);
         target->second = std::move(second);
+        refresh_active();
     }
 
     /// Recursively builds `n`: if it's a leaf, builds its component
@@ -279,6 +326,20 @@ private:
 
         for(auto* n : leaves) n->active_here = false;
         leaves[next]->active_here = true;
+        refresh_active();
+    }
+
+    /// Pushes the current focus state down to every leaf's
+    /// set_active(): a leaf is active iff this Split has focus and the
+    /// leaf is the tree's active one.
+    void refresh_active() { refresh_node(m_root); }
+    void refresh_node(Node& n) {
+        if(n.is_leaf()) {
+            n.leaf->set_active(flags.active && n.active_here);
+        } else if(n.first && n.second) {
+            refresh_node(*n.first);
+            refresh_node(*n.second);
+        }
     }
 
     /// Appends every leaf beneath `n`, in tree (left-to-right) order, to `out`.

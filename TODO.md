@@ -24,13 +24,11 @@ Legend: `[ ]` not started · `[~]` partial/exists but insufficient · `[x]` done
       keymaps resolve to and app logic consumes instead of raw `Event`.
 - [x] `include/trux/focus/focus_manager.hpp` — owns focused id, tab-order
       traversal (`focus_next`/`focus_prev`), wired into `Renderer::dispatch`.
-- [ ] `include/trux/component/floating.hpp` — popup/overlay wrapper (z-ordered
+- [~] `include/trux/component/floating.hpp` — popup/overlay wrapper (z-ordered
       region outside the split tree).
 - [ ] `include/trux/style/span.hpp` —
       `StyledSpan{ start, end, style, fg,     bg }` so a single `DrawText` can
       carry mixed styling within one string.
-- [ ] `include/trux/style/theme.hpp` — palette/theme abstraction; colors are
-      still hardcoded per-`Cell`/`DrawText` construction site.
 - [ ] `include/trux/terminal/capabilities.hpp` — truecolor / kitty-keyboard /
       bracketed-paste detection, queried once at `Terminal::init()`. (Terminal
       already _emits_ the enabling sequences for several of these — see §12 — it

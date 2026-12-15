@@ -57,6 +57,13 @@ struct TextInput {
     Title title;
 
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     /// Style used to draw the cell the cursor is over.
     style::Style cursor_style{style::Style::Reverse};
     style::Color border_color{255, 255, 255, 255};

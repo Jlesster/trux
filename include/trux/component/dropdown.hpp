@@ -85,6 +85,13 @@ struct Dropdown {
     /// Style applied to the highlighted option while open.
     style::Style selection_style{style::Style::Reverse};
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     style::Color border_color{255, 255, 255, 255};
     /// Border color used when unfocused (see component::BorderColor).
     std::optional<style::Color> border_color_fixed;
@@ -95,7 +102,12 @@ struct Dropdown {
     std::optional<style::Color> text_color;
     /// Foreground for the highlighted option while open; falls back to
     /// `text_color`.
-    std::optional<style::Color> selection_color;
+    OptColor selection_color;
+    /// While open, drawn in front of the selected row (the one at `selection`),
+    /// shifting that row's content right by the prefix's display width; other
+    /// rows are untouched. Unset (the default) draws no prefix. Takes
+    /// the selected row's style and colour.
+    std::optional<std::string> prefix;
     /// Height of the list while open (border included). Unset fits every
     /// option; always clamped to the room on screen, so a long list is
     /// capped there and scrolls. Use layout::kFill to take all of it.
@@ -179,7 +191,10 @@ struct Dropdown {
             int above = y + h - screen.position.y;
             bool up = want > below && above > below;
             int rows = std::clamp(want, h, std::max(h, up ? above : below));
-            frame = layout::Region{{x, up ? y + h - rows : y}, {w, rows}};
+            frame = layout::Region{
+                {x, up ? y + h - rows : y},
+                {w, rows                 }
+            };
             overlay.emplace(cmd, frame);
         }
 
@@ -219,14 +234,17 @@ struct Dropdown {
         size_t end =
             std::min(size(), begin + static_cast<size_t>(std::max(h, 0)));
         for(size_t i = begin; i < end; i++) {
-            view.draw(i,
-                      pos,
-                      (static_cast<int>(i) == selection) ? selection_style
-                                                         : style::Style::None,
-                      cmd,
-                      (static_cast<int>(i) == selection && selection_color)
-                          ? selection_color
-                          : (color_for(i) ? color_for(i) : text_color));
+            const bool selected = static_cast<int>(i) == selection;
+            const auto row_style =
+                selected ? selection_style : style::Style::None;
+            const auto row_fg =
+                (selected && selection_color)
+                    ? selection_color
+                    : (color_for(i) ? color_for(i) : text_color);
+            auto row_pos =
+                selected ? draw_prefix(prefix, pos, row_style, row_fg, cmd)
+                         : pos;
+            view.draw(i, row_pos, row_style, cmd, row_fg);
             pos.y++;
         }
     }

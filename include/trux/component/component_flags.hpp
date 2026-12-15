@@ -30,6 +30,14 @@ enum class Flag : uint64_t {
 struct ComponentFlags {
     uint64_t value{};
 
+    /// Whether the component that owns these flags is the currently
+    /// focused ("active") panel. Written by Renderer (never set it
+    /// yourself): before each build, and again whenever focus moves
+    /// (Tab, mouse press, end of frame). Read it through the owning
+    /// component's is_active(). Stays false for components that can't
+    /// take focus.
+    bool active{false};
+
     /// Sets `flag`.
     constexpr void add(Flag flag) noexcept {
         value |= static_cast<uint64_t>(flag);

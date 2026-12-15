@@ -5,6 +5,7 @@
 #pragma once
 
 #include "trux/component/border.hpp"
+#include "trux/component/component.hpp"
 #include "trux/component/component_flags.hpp"
 #include "trux/component/item_view.hpp"
 #include "trux/component/look.hpp"
@@ -77,6 +78,13 @@ struct Menu {
     /// Style OR'd onto the selected item's own style.
     style::Style selection_style{style::Style::Italic};
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     style::Color border_color{255, 255, 255, 255};
     /// Border color used when unfocused (see component::BorderColor).
     std::optional<style::Color> border_color_fixed;
@@ -87,7 +95,12 @@ struct Menu {
     std::optional<style::Color> text_color;
     /// Foreground for the selected item; falls back to the item's own
     /// color (set_color()), then `text_color`.
-    std::optional<style::Color> selection_color;
+    OptColor selection_color;
+    /// Drawn in front of the selected row (the one at `selection`), shifting
+    /// that row's content right by the prefix's display width; other
+    /// rows are untouched. Unset (the default) draws no prefix. Takes
+    /// the selected row's style and colour.
+    std::optional<std::string> prefix;
 
     /// Per-item foreground overrides; see set_color()/color_for().
     ItemColors item_colors;
@@ -165,15 +178,17 @@ struct Menu {
         size_t end =
             std::min(size(), begin + static_cast<size_t>(std::max(h, 0)));
         for(size_t i = begin; i < end; i++) {
-            view.draw(i,
-                      pos,
-                      (static_cast<int>(i) == selection)
-                          ? (style_for(i) | selection_style)
-                          : style_for(i),
-                      cmd,
-                      (static_cast<int>(i) == selection && selection_color)
-                          ? selection_color
-                          : (color_for(i) ? color_for(i) : text_color));
+            const bool selected = static_cast<int>(i) == selection;
+            const auto row_style =
+                selected ? (style_for(i) | selection_style) : style_for(i);
+            const auto row_fg =
+                (selected && selection_color)
+                    ? selection_color
+                    : (color_for(i) ? color_for(i) : text_color);
+            auto row_pos =
+                selected ? draw_prefix(prefix, pos, row_style, row_fg, cmd)
+                         : pos;
+            view.draw(i, row_pos, row_style, cmd, row_fg);
             pos.y++;
         }
     }

@@ -10,7 +10,9 @@
 #include "trux/renderer/draw_command_buffer.hpp"
 #include "trux/style/color.hpp"
 #include "trux/style/style.hpp"
+#include "trux/util/util.hpp"
 
+#include <algorithm>
 #include <concepts>
 #include <cstddef>
 #include <functional>
@@ -57,6 +59,34 @@ concept ProjectsToText = requires(R& r, Proj p, std::size_t i) {
     { std::invoke(p, r[i]) } -> std::convertible_to<std::string_view>;
 };
 }  // namespace detail
+
+/// Draws `prefix` (if set and non-empty) at `pos` in the row's own
+/// style and colour, and returns where the row's content should start:
+/// `pos` moved right by the prefix's width in terminal cells. Returns
+/// `pos` unchanged when there is no prefix. Used by Menu, Dropdown and
+/// Checkbox for their `prefix` member. The string is drawn by
+/// reference, so it must outlive the frame, which a component member does.
+inline layout::Position draw_prefix(const std::optional<std::string>& prefix,
+                                    layout::Position pos, style::Style style,
+                                    std::optional<style::Color> fg,
+                                    renderer::DrawCommandBuffer& cmd) {
+    if(!prefix || prefix->empty()) return pos;
+    renderer::DrawText text{.position = pos,
+                            .text = std::string_view{*prefix},
+                            .style = style};
+    if(fg) text.fg = *fg;
+    cmd.push(text);
+
+    int width = 0;
+    std::string_view rest{*prefix};
+    while(!rest.empty()) {
+        auto d = util::decode_utf8(rest);
+        if(!d) break;
+        width += std::max(0, util::glyph_width(d->first));
+        rest.remove_prefix(static_cast<size_t>(d->second));
+    }
+    return {pos.x + width, pos.y};
+}
 
 /// Erases a range `R` (anything with size() and operator[]) and a
 /// projection `Proj` down to three closures, so the widgets that hold

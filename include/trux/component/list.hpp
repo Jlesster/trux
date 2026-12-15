@@ -73,6 +73,13 @@ struct List {
     std::vector<style::Style> item_styles;
 
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     style::Color border_color{255, 255, 255, 255};
     /// Border color used when unfocused (see component::BorderColor).
     std::optional<style::Color> border_color_fixed;

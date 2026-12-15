@@ -13,8 +13,7 @@
 
 using namespace trux;
 
-renderer::Renderer::Renderer(layout::Size size)
-    : m_size(size) {
+renderer::Renderer::Renderer(layout::Size size) : m_size(size) {
     m_front.resize(size);
     m_back.resize(size);
     m_owner.assign(static_cast<size_t>(size.width) * size.height, false);
@@ -36,6 +35,13 @@ void renderer::Renderer::end_draw() {
     coalesce_borders();
     m_batches = build_batches();
     m_focus.end_frame();
+    sync_active();
+}
+
+void renderer::Renderer::sync_active() {
+    const focus::FocusID focused = m_focus.focused();
+    for(const Handler& h : m_handlers)
+        if(h.set_active) h.set_active(focused && h.id == focused);
 }
 
 void renderer::Renderer::commit() { m_front = m_back; }
@@ -124,7 +130,8 @@ void renderer::Renderer::put_opaque(layout::Position pos, Cell cell) {
 }
 
 void renderer::Renderer::push(component::ComponentBase& component,
-                              layout::Region area, bool modal) {
+                              layout::Region area,
+                              bool modal) {
     auto id = static_cast<focus::FocusID>(&component);
     push_generic(
         id,
@@ -133,12 +140,19 @@ void renderer::Renderer::push(component::ComponentBase& component,
         component.handleable(),
         component.focusable(),
         typeid(component),
-        [&] { component.build(area, m_commands); },
+        [&] {
+            component.set_active(m_focus.is_focused(id));
+            component.build(area, m_commands);
+        },
         [&component](const input::Event& e) { return component.handle(e); },
-        [&component] { return component.captures_tab(); });
+        [&component] { return component.captures_tab(); },
+        [&component] { return component.captures_enter(); },
+        [&component](bool active) { component.set_active(active); },
+        &component);
 }
 
-void renderer::Renderer::push(layout::Split& split, layout::Region area,
+void renderer::Renderer::push(layout::Split& split,
+                              layout::Region area,
                               bool modal) {
     push_generic(
         static_cast<focus::FocusID>(&split),
@@ -171,10 +185,15 @@ void renderer::Renderer::register_region(layout::Region region, bool modal) {
                     modal,
                     [comp](const input::Event& e) { return comp->handle(e); },
                     [comp] { return comp->captures_tab(); },
-                    &typeid(*comp)});
+                    [comp] { return comp->captures_enter(); },
+                    &typeid(*comp),
+                    comp,
+                    nullptr,
+                    [comp](bool active) { comp->set_active(active); }});
 }
 
-void renderer::Renderer::text(layout::Region region, layout::Position pos,
+void renderer::Renderer::text(layout::Region region,
+                              layout::Position pos,
                               std::string_view text) {
     auto current = region.absolute(pos);
     for(char c : text) {
@@ -206,6 +225,7 @@ bool renderer::Renderer::dispatch(const input::Event& e) {
         }
         if(e.mods.has(input::Mod::Shift)) m_focus.focus_prev();
         else m_focus.focus_next();
+        sync_active();
         return true;
     }
 
@@ -214,14 +234,22 @@ bool renderer::Renderer::dispatch(const input::Event& e) {
         for(auto it = m_handlers.rbegin(); it != m_handlers.rend(); it++) {
             if(it->region.contains(e.mouse.position)) {
                 m_focus.focus(it->id);
+                sync_active();
                 break;
             }
         }
     }
 
     for(auto it = m_handlers.rbegin(); it != m_handlers.rend(); it++) {
-        if(m_focus.is_focused(it->id)) return call_handler(*it, e);
+        if(!m_focus.is_focused(it->id)) continue;
+        const bool handled = call_handler(*it, e);
+        if(handled && e.kind == input::EventKind::Key &&
+           e.code == input::Key::Enter &&
+           !(it->captures_enter && it->captures_enter()))
+            return false;
+        return handled;
     }
+    return false;
     return false;
 }
 
@@ -233,9 +261,10 @@ void renderer::Renderer::build_failed(const std::type_info& type,
     m_commands.rollback(cp);
     const auto name = diag::short_type_name(type);
     const auto what = diag::describe_current_exception();
-    diag::error(name,
-                "build() threw: " + what,
-                "component replaced by an error box; the rest of the UI is unaffected");
+    diag::error(
+        name,
+        "build() threw: " + what,
+        "component replaced by an error box; the rest of the UI is unaffected");
     diag::build_error_box(area, name, what, m_commands);
 }
 
@@ -259,8 +288,8 @@ void renderer::Renderer::push_diagnostic_toast() {
     if(!d) return;
 
     const bool is_error = d->severity >= diag::Severity::Error;
-    std::string line = std::format(" {} {}: {}", diag::label(d->severity),
-                                   d->source, d->message);
+    std::string line = std::format(
+        " {} {}: {}", diag::label(d->severity), d->source, d->message);
     if(d->count > 1) line += std::format("  (x{})", d->count);
     // One row: cut to width (by code point, never mid-sequence).
     int cols = 0;
@@ -277,14 +306,21 @@ void renderer::Renderer::push_diagnostic_toast() {
 
     const style::Color bg = style::Color::Ansi(is_error ? 1 : 3);
     const style::Color fg = style::Color::Ansi(is_error ? 15 : 0);
-    layout::Region row{{0, m_size.height - 1}, {m_size.width, 1}};
+    layout::Region row{
+        {0,            m_size.height - 1},
+        {m_size.width, 1                }
+    };
     OverlayScope scope(m_commands, row);
-    m_commands.push(Fill{row, Cell{.glyph = U' ', .foreground = fg, .background = bg}});
-    m_commands.push(DrawText{.position = {0, m_size.height - 1},
-                             .text = m_commands.own(std::move(line)),
-                             .style = style::Style::Bold,
-                             .fg = fg,
-                             .bg = bg});
+    m_commands.push(Fill{
+        row, Cell{.glyph = U' ', .foreground = fg, .background = bg}
+    });
+    m_commands.push(DrawText{
+        .position = {0, m_size.height - 1},
+        .text = m_commands.own(std::move(line)),
+        .style = style::Style::Bold,
+        .fg = fg,
+        .bg = bg
+    });
     request_tick(250ms);  // so the strip clears itself
 }
 
@@ -404,8 +440,10 @@ void renderer::Renderer::set_clip(layout::Region region) {
     int y1 =
         std::min(a.position.y + a.size.height, b.position.y + b.size.height);
 
-    m_clip =
-        layout::Region{{x0, y0}, {std::max(0, x1 - x0), std::max(0, y1 - y0)}};
+    m_clip = layout::Region{
+        {x0, y0},
+        {std::max(0, x1 - x0), std::max(0, y1 - y0)}
+    };
 }
 
 void renderer::Renderer::clear_clip() {

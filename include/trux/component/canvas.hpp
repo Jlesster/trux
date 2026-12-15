@@ -50,6 +50,13 @@ struct Canvas {
 
     /// Border styling, e.g. `canvas | component::BorderRounded`.
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     /// Optional title drawn on the border (same behavior as Paragraph).
     Title title{};
     /// Written by Renderer::push() every frame; pin with

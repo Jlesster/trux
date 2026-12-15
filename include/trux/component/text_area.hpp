@@ -55,8 +55,7 @@ struct TextArea {
     TextArea() = default;
 
     /// Starts with `initial` as the text and the cursor at its start.
-    explicit TextArea(std::string initial)
-        : buf(std::move(initial)) {}
+    explicit TextArea(std::string initial) : buf(std::move(initial)) {}
 
     /// The title to be displayed, with styling
     Title title;
@@ -114,6 +113,13 @@ struct TextArea {
     int tab_width = 4;
 
     ComponentFlags flags{};
+    /// Whether this is the currently focused (active) panel, as of the
+    /// last time Renderer updated focus. Always false for a component
+    /// that can't take focus.
+    [[nodiscard]]
+    bool is_active() const noexcept {
+        return flags.active;
+    }
     style::Style text_style{style::Style::None};
     style::Style cursor_style{style::Style::Reverse};
     style::Color border_color{255, 255, 255, 255};
@@ -177,7 +183,10 @@ struct TextArea {
         for(int r = 0; r < h; r++) {
             const auto& row = m_rows[static_cast<size_t>(r)];
             if(row.empty()) continue;
-            cmd.push(renderer::DrawText{{pos.x, pos.y + r}, row, text_style});
+            cmd.push(renderer::DrawText{
+                {pos.x, pos.y + r},
+                row, text_style
+            });
         }
 
         if(show_cursor) {
@@ -192,7 +201,8 @@ struct TextArea {
             cmd.push(renderer::DrawText{
                 {pos.x + ccol - m_left, pos.y + static_cast<int>(cl) - m_top},
                 m_cursor_cell,
-                cursor_style});
+                cursor_style
+            });
         }
     }
 
@@ -200,6 +210,11 @@ struct TextArea {
     /// using them for focus traversal. True only while Tab indents.
     [[nodiscard]]
     bool captures_tab() const noexcept {
+        return mode == Mode::Insert && !read_only;
+    }
+
+    [[nodiscard]]
+    bool captures_enter() const noexcept {
         return mode == Mode::Insert && !read_only;
     }
 
